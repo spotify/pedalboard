@@ -529,6 +529,45 @@ def test_instrument_plugin_accepts_buffer_size(
 
 
 @pytest.mark.parametrize("plugin_filename", ONE_AVAILABLE_INSTRUMENT_PLUGIN)
+def test_instrument_plugin_renders_midi_from_multiple_threads_one_at_a_time(plugin_filename: str):
+    plugin = load_test_plugin(plugin_filename)
+    assert plugin.is_instrument
+
+    def notes(note: int):
+        return [
+            mido.Message("note_on", note=note, velocity=100, time=0),
+            mido.Message("note_off", note=note, time=1.0),
+        ]
+
+    def render(note: int):
+        return plugin(notes(note), 2.0, 44100, num_channels=2, buffer_size=512, reset=False)
+
+    def serial_renders(order):
+        # Start from the same plugin state every time:
+        plugin.reset()
+        render(1)
+        render(1)
+        return {note: render(note) for note in order}
+
+    serial_orders = [serial_renders((60, 72)), serial_renders((72, 60))]
+
+    for _ in range(5):
+        plugin.reset()
+        render(1)
+        render(1)
+        with ThreadPoolExecutor(2) as executor:
+            futures = {note: executor.submit(render, note) for note in (60, 72)}
+            outputs = {note: future.result() for note, future in futures.items()}
+
+        # Renders on one plugin instance must not interleave: the result has to be
+        # identical to one of the two possible serial orders.
+        assert any(
+            all(np.array_equal(outputs[note], serial[note]) for note in outputs)
+            for serial in serial_orders
+        )
+
+
+@pytest.mark.parametrize("plugin_filename", ONE_AVAILABLE_INSTRUMENT_PLUGIN)
 @pytest.mark.parametrize("num_channels,sample_rate", [(2, 48000), (2, 44100), (2, 22050)])
 def test_instrument_plugin_does_not_accept_audio(
     plugin_filename: str, num_channels: int, sample_rate: float

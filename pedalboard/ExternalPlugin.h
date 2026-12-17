@@ -1245,8 +1245,6 @@ public:
           "and duration arguments provided to this method.");
     }
 
-    std::scoped_lock<std::mutex>(this->mutex);
-
     py::array_t<float> outputArray;
     unsigned long outputSampleCount = duration * sampleRate;
 
@@ -1259,6 +1257,11 @@ public:
     float *outputArrayPointer = static_cast<float *>(outputArray.request().ptr);
 
     py::gil_scoped_release release;
+
+    // Take the lock only after the GIL is released: a thread that waits for
+    // this mutex while holding the GIL would block the thread that owns the
+    // mutex from re-acquiring the GIL when it returns.
+    std::scoped_lock<std::mutex> lock(this->mutex);
 
     if (pluginInstance) {
       if (reset)
