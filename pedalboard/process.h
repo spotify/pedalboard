@@ -204,7 +204,13 @@ processFloat32(const py::array_t<float, py::array::c_style> inputArray,
   {
     py::gil_scoped_release release;
 
-    bufferSize = std::min(bufferSize, (unsigned int)ioBuffer.getNumSamples());
+    // Cap the buffer size to the length of the input, except when streaming:
+    // plugins re-prepare (and so lose their state) when maximumBlockSize
+    // grows, so with reset=False a chunk longer than the previous ones would
+    // clear the state of the stream.
+    if (reset) {
+      bufferSize = std::min(bufferSize, (unsigned int)ioBuffer.getNumSamples());
+    }
 
     // We'd pass multiple arguments to scoped_lock here, but we don't know how
     // many plugins have been passed at compile time - so instead, we do our own
