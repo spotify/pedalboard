@@ -68,8 +68,7 @@ messages to instrument plugins for audio rendering. However, effect plugins cann
 Does Pedalboard support normalizing audio?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-There's no built-in normalization plugin, but you can measure the level with NumPy and apply
-the difference with :class:`pedalboard.Gain`. For example, to normalize the peak level to -1 dBFS:
+Use NumPy and :class:`pedalboard.Gain` to normalize the peak to -1 dBFS:
 
 .. code-block:: python
 
@@ -78,19 +77,19 @@ the difference with :class:`pedalboard.Gain`. For example, to normalize the peak
    from pedalboard.io import AudioFile
 
    with AudioFile("sample.wav") as f:
-       audio = f.read(f.frames)  # Always floats between -1 and 1, whatever the bit depth
+       audio = f.read(f.frames)
        samplerate = f.samplerate
 
-   peak = np.max(np.abs(audio))  # Loudest sample across all channels
-   if peak > 0:  # Silent audio can't be normalized
+   peak = np.max(np.abs(audio))
+   if peak > 0:  # Skip silence
        gain_db = -1.0 - 20 * np.log10(peak)
        audio = Pedalboard([Gain(gain_db=gain_db)])(audio, samplerate)
 
-   with AudioFile("sample-normalized.wav", "w", samplerate, audio.shape[0]) as f:
+   # WAV output defaults to 16-bit.
+   with AudioFile("sample-normalized.wav", "w", samplerate, num_channels=audio.shape[0]) as f:
        f.write(audio)
 
-To normalize the average (RMS) level instead, measure the RMS and add a
-:class:`pedalboard.BrickwallLimiter` so raised peaks stay below a ceiling:
+To target -14 dBFS RMS before limiting, replace the peak calculation and gain step with:
 
 .. code-block:: python
 
@@ -99,6 +98,6 @@ To normalize the average (RMS) level instead, measure the RMS and add a
    rms = np.sqrt(np.mean(audio ** 2))
    if rms > 0:
        gain_db = -14.0 - 20 * np.log10(rms)
-       # BrickwallLimiter has no makeup gain (unlike Limiter), so it keeps the level set here
+       # Limiting peaks without makeup gain can lower the final RMS.
        board = Pedalboard([Gain(gain_db=gain_db), BrickwallLimiter(ceiling_db=-1.0)])
        audio = board(audio, samplerate)
