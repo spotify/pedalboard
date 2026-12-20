@@ -263,7 +263,13 @@ timeStretch(const juce::AudioBuffer<float> input, double sampleRate,
   for (size_t i = 0;
        rubberBandStretcher.available() > 0 || i < input.getNumSamples();) {
     if (i < input.getNumSamples()) {
-      size_t chunkSize = std::min(maximumBlockSize, input.getNumSamples() - i);
+      // Offline R3 drifts in time when process() receives blocks much larger
+      // than the number it asks for, so pass it exactly the samples it requires.
+      size_t chunkSize = std::min(
+          (options & RubberBandStretcher::OptionProcessRealTime)
+              ? maximumBlockSize
+              : rubberBandStretcher.getSamplesRequired(),
+          input.getNumSamples() - i);
 
       for (int c = 0; c < input.getNumChannels(); c++) {
         inputChannelPointers[c] = input.getReadPointer(c, i);
