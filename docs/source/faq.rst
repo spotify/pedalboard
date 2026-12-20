@@ -85,7 +85,8 @@ Use NumPy and :class:`pedalboard.Gain` to normalize the peak to -1 dBFS:
        gain_db = -1.0 - 20 * np.log10(peak)
        audio = Pedalboard([Gain(gain_db=gain_db)])(audio, samplerate)
 
-   # WAV output defaults to 16-bit.
+   # Reading works for any bit depth, but writing defaults to bit_depth=16.
+   # Pass bit_depth=24 (for example) to write a different depth.
    with AudioFile("sample-normalized.wav", "w", samplerate, num_channels=audio.shape[0]) as f:
        f.write(audio)
 
