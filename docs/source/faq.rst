@@ -64,3 +64,41 @@ Can Pedalboard plugins accept MIDI?
 
 As of version 0.7.4, both :class:`pedalboard.VST3Plugin` and :class:`pedalboard.AudioUnitPlugin` support passing MIDI
 messages to instrument plugins for audio rendering. However, effect plugins cannot yet be passed MIDI data.
+
+Does Pedalboard support normalizing audio?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use NumPy and :class:`pedalboard.Gain` to normalize the peak to -1 dBFS:
+
+.. code-block:: python
+
+   import numpy as np
+   from pedalboard import Pedalboard, Gain
+   from pedalboard.io import AudioFile
+
+   with AudioFile("sample.wav") as f:
+       audio = f.read(f.frames)
+       samplerate = f.samplerate
+
+   peak = np.max(np.abs(audio))
+   if peak > 0:  # Skip silence
+       gain_db = -1.0 - 20 * np.log10(peak)
+       audio = Pedalboard([Gain(gain_db=gain_db)])(audio, samplerate)
+
+   # Reading works for any bit depth, but writing defaults to bit_depth=16.
+   # Pass bit_depth=24 (for example) to write a different depth.
+   with AudioFile("sample-normalized.wav", "w", samplerate, num_channels=audio.shape[0]) as f:
+       f.write(audio)
+
+To target -14 dBFS RMS before limiting, replace the peak calculation and gain step with:
+
+.. code-block:: python
+
+   from pedalboard import BrickwallLimiter
+
+   rms = np.sqrt(np.mean(audio ** 2))
+   if rms > 0:
+       gain_db = -14.0 - 20 * np.log10(rms)
+       # Limiting peaks without makeup gain can lower the final RMS.
+       board = Pedalboard([Gain(gain_db=gain_db), BrickwallLimiter(ceiling_db=-1.0)])
+       audio = board(audio, samplerate)
