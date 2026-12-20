@@ -174,3 +174,27 @@ def test_time_stretch_variable_pitch_shift_out_of_range():
             pitch_shift_in_semitones=np.ones((10,), dtype=np.float64) * 73,
         )
     assert "element at index 0 was 73" in str(e)
+
+
+@pytest.mark.parametrize("sample_rate", [16000, 44100])
+def test_time_stretch_offline_high_quality_keeps_timing(sample_rate):
+    # https://github.com/spotify/pedalboard/issues/538
+    # Offline R3 drifted in time when process() received large blocks, so
+    # clicks ended up tens of milliseconds away from their expected positions.
+    duration = 30.0
+    stretch_factor = 1.08
+    click_times = np.arange(0.5, duration - 1.0, 0.37)
+    click_samples = np.round(click_times * sample_rate).astype(int)
+    audio = np.zeros(int(duration * sample_rate), dtype=np.float32)
+    audio[click_samples] = 1.0
+
+    output = time_stretch(audio, sample_rate, stretch_factor=stretch_factor, high_quality=True)[0]
+
+    expected = np.round(click_samples / stretch_factor).astype(int)
+    window = sample_rate // 20
+    errors_ms = []
+    for position in expected:
+        start = position - window
+        peak = start + np.argmax(np.abs(output[start : position + window]))
+        errors_ms.append((peak - position) * 1000 / sample_rate)
+    assert np.max(np.abs(errors_ms)) < 10
