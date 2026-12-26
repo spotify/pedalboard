@@ -47,7 +47,28 @@
 #undef KeyPress
 #endif
 
+#if JUCE_LINUX
+#include <algorithm>
+#include <cstdlib>
+#include <random>
+
+// On Linux, the VST3 SDK makes an ID with srand() and rand() in a static
+// initializer. That would reseed the C library's random numbers for the whole
+// process as soon as Pedalboard is imported, so give it its own generator.
+static int randomNumberForVST3ID() {
+  static std::random_device device;
+  return static_cast<int>(device() >> 1);
+}
+#define srand(seed) ((void)(seed))
+#define rand() randomNumberForVST3ID()
+#endif
+
 #include "../../JUCE/modules/juce_audio_processors/format_types/juce_VST3Headers.h"
+
+#if JUCE_LINUX
+#undef srand
+#undef rand
+#endif
 
 #include "../../JUCE/modules/juce_audio_processors/format_types/juce_VST3Common.h"
 
