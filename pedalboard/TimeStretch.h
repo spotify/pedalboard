@@ -249,11 +249,8 @@ timeStretch(const juce::AudioBuffer<float> input, double sampleRate,
   juce::AudioBuffer<float> output(input.getNumChannels(),
                                   expectedNumberOfOutputSamples);
 
-  // Keep the buffer we just allocated, but set the size to 0 so we can
-  // grow this buffer "for free".
-  output.setSize(output.getNumChannels(), 0,
-                 /* keepExistingContent */ false, /* clearExtraSpace */ false,
-                 /* avoidReallocating */ true);
+  // The number of samples written to the output buffer so far.
+  size_t outputIndex = 0;
 
   float **outputChannelPointers =
       (float **)alloca(sizeof(float *) * output.getNumChannels());
@@ -285,6 +282,13 @@ timeStretch(const juce::AudioBuffer<float> input, double sampleRate,
           double scale = pow(2.0, (variablePitchShift->data()[i] / 12.0));
           rubberBandStretcher.setPitchScale(scale);
         }
+      } else {
+        // Rubber Band rounds its output hop to a whole number of samples, and
+        // only corrects for that rounding once per call to process(). Passing
+        // larger blocks lets the error build up, so the output drifts in time.
+        chunkSize = std::min(
+            chunkSize,
+            std::max((size_t)1, rubberBandStretcher.getSamplesRequired()));
       }
 
       chunkSize = std::min(chunkSize, input.getNumSamples() - i);
@@ -294,19 +298,27 @@ timeStretch(const juce::AudioBuffer<float> input, double sampleRate,
     }
 
     if (rubberBandStretcher.available() > 0) {
-      size_t outputIndex = output.getNumSamples();
-      output.setSize(output.getNumChannels(),
-                     output.getNumSamples() + rubberBandStretcher.available(),
-                     /* keepExistingContent */ true,
-                     /* clearExtraSpace */ false,
-                     /* avoidReallocating */ true);
+      size_t numAvailable = rubberBandStretcher.available();
+      size_t numRequired = outputIndex + numAvailable;
+      if (numRequired > (size_t)output.getNumSamples()) {
+        // Growing the buffer copies its contents, so grow by at least 2x.
+        output.setSize(
+            output.getNumChannels(),
+            std::max(numRequired, 2 * (size_t)output.getNumSamples()),
+            /* keepExistingContent */ true);
+      }
       for (int c = 0; c < output.getNumChannels(); c++) {
         outputChannelPointers[c] = output.getWritePointer(c, outputIndex);
       }
-      rubberBandStretcher.retrieve(outputChannelPointers,
-                                   rubberBandStretcher.available());
+      outputIndex +=
+          rubberBandStretcher.retrieve(outputChannelPointers, numAvailable);
     }
   }
+
+  // Trim any unused space from the end of the buffer.
+  output.setSize(output.getNumChannels(), outputIndex,
+                 /* keepExistingContent */ true, /* clearExtraSpace */ false,
+                 /* avoidReallocating */ true);
 
   if (rubberBandStretcher.available() > 0) {
     throw std::runtime_error("More samples remained after stretch was done!");
