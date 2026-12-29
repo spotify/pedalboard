@@ -17,6 +17,9 @@
 
 #pragma once
 
+#include <atomic>
+#include <cmath>
+#include <limits>
 #include <mutex>
 #include <optional>
 
@@ -1090,7 +1093,7 @@ public:
   }
 
   /**
-   * reset() is only called if reset=True is passed.
+   * Reset plugin state, preserving the requested host tempo.
    */
   void reset() override {
     if (pluginInstance) {
@@ -1115,6 +1118,7 @@ public:
       // Force prepare() to be called again later by invalidating lastSpec:
       lastSpec.maximumBlockSize = 0;
       samplesProvided = 0;
+      rewindClock = true;
     }
   }
 
@@ -1141,6 +1145,8 @@ public:
       pluginInstance->setNonRealtime(true);
       pluginInstance->prepareToPlay(spec.sampleRate, spec.maximumBlockSize);
 
+      if (lastSpec.sampleRate != spec.sampleRate)
+        rewindClock = true;
       lastSpec = spec;
     }
   }
@@ -1211,7 +1217,10 @@ public:
                                            channelPointers.size(),
                                            outputBlock.getNumSamples());
 
-      pluginInstance->processBlock(audioBuffer, emptyMidiBuffer);
+      if (renderingOfflineAudio)
+        processOfflineBlock(audioBuffer, emptyMidiBuffer);
+      else
+        pluginInstance->processBlock(audioBuffer, emptyMidiBuffer);
       samplesProvided += outputBlock.getNumSamples();
 
       // To compensate for any latency added by the plugin,
@@ -1245,8 +1254,6 @@ public:
           "and duration arguments provided to this method.");
     }
 
-    std::scoped_lock<std::mutex>(this->mutex);
-
     py::array_t<float> outputArray;
     unsigned long outputSampleCount = duration * sampleRate;
 
@@ -1259,6 +1266,7 @@ public:
     float *outputArrayPointer = static_cast<float *>(outputArray.request().ptr);
 
     py::gil_scoped_release release;
+    std::scoped_lock lock(this->mutex);
 
     if (pluginInstance) {
       if (reset)
@@ -1307,11 +1315,37 @@ public:
         juce::MidiBuffer midiChunk;
         midiChunk.addEvents(midiInputBuffer, i, chunkSampleCount, -i);
 
-        pluginInstance->processBlock(audioChunk, midiChunk);
+        processOfflineBlock(audioChunk, midiChunk);
       }
     }
 
     return outputArray;
+  }
+
+  std::optional<double> getHostBpm() {
+    py::gil_scoped_release release;
+    std::scoped_lock lock(this->mutex);
+    return hostBpm;
+  }
+
+  void setHostBpm(py::object value) {
+    std::optional<double> bpm;
+    if (!value.is_none()) {
+      if (PyBool_Check(value.ptr()) ||
+          !(PyLong_Check(value.ptr()) || PyFloat_Check(value.ptr())))
+        throw py::type_error("host_bpm must be an int, float or None");
+      bpm = PyFloat_AsDouble(value.ptr());
+      if (PyErr_Occurred())
+        throw py::error_already_set();
+      if (!std::isfinite(*bpm) || *bpm <= 0)
+        throw py::value_error("host_bpm must be finite and positive");
+    }
+
+    py::gil_scoped_release release;
+    std::scoped_lock lock(this->mutex);
+    hostBpm = bpm;
+    if (!bpm)
+      rewindClock = true;
   }
 
   void getState(juce::MemoryBlock &dest) const {
@@ -1411,6 +1445,84 @@ private:
 
     return instance;
   }
+
+  // Only the offline rendering thread advances this clock. Anchor each tempo
+  // segment to a sample position so block size does not affect rounding.
+  struct HostClock final : juce::AudioPlayHead {
+    CurrentPositionInfo position;
+    juce::int64 startSample = 0;
+    double startBeat = 0;
+
+    bool getCurrentPosition(CurrentPositionInfo &result) override {
+      result = position;
+      return true;
+    }
+
+    void rewind() {
+      position = {};
+      position.frameRate = juce::AudioPlayHead::fps30;
+      position.isPlaying = true;
+      startSample = 0;
+      startBeat = 0;
+    }
+
+    void setTempo(double bpm) {
+      if (position.bpm == bpm)
+        return;
+      startSample = position.timeInSamples;
+      startBeat = position.ppqPosition;
+      position.bpm = bpm;
+    }
+
+    void advance(int samples, double rate) {
+      const auto end = position.timeInSamples + samples;
+      const double minutes = (end - startSample) / (60.0 * rate);
+      double beat = startBeat + minutes * position.bpm;
+      if (!std::isfinite(beat))
+        throw std::overflow_error("Host PPQ exceeds the representable range");
+
+      // A mathematically exact bar line can round down by one ULP. Never
+      // shift a boundary by more than half a sample.
+      const double nearestBar = 4.0 * std::round(beat / 4.0);
+      const double tolerance =
+          std::min(4.0 * std::numeric_limits<double>::epsilon() * beat,
+                   position.bpm / (120.0 * rate));
+      if (std::abs(beat - nearestBar) <= tolerance)
+        beat = nearestBar;
+
+      position.timeInSamples = end;
+      position.timeInSeconds = end / rate;
+      position.ppqPosition = beat;
+      position.ppqPositionOfLastBarStart = 4.0 * std::floor(beat / 4.0);
+    }
+  };
+
+  void processOfflineBlock(juce::AudioBuffer<float> &audio,
+                           juce::MidiBuffer &midi) {
+    if (!hostBpm) {
+      pluginInstance->processBlock(audio, midi);
+      return;
+    }
+
+    // Keep the playhead off the processor outside the user render (including
+    // warm-up, reload detection and live callbacks), even on exceptions.
+    struct RestorePlayHead {
+      juce::AudioProcessor &processor;
+      juce::AudioPlayHead *previous;
+      ~RestorePlayHead() { processor.setPlayHead(previous); }
+    } restore{*pluginInstance, pluginInstance->getPlayHead()};
+
+    if (rewindClock.exchange(false))
+      hostClock.rewind();
+    hostClock.setTempo(*hostBpm);
+    pluginInstance->setPlayHead(&hostClock);
+    pluginInstance->processBlock(audio, midi);
+    hostClock.advance(audio.getNumSamples(), lastSpec.sampleRate);
+  }
+
+  std::optional<double> hostBpm;
+  HostClock hostClock;
+  std::atomic<bool> rewindClock{true};
 
   constexpr static int ExternalLoadSampleRate = 44100,
                        ExternalLoadMaximumBlockSize = 8192;
@@ -1674,6 +1786,23 @@ example: a Windows VST3 plugin bundle will not load on Linux or macOS.)
            &ExternalPlugin<juce::PatchedVST3PluginFormat>::loadPresetFile,
            "Load a VST3 preset file in .vstpreset format.",
            py::arg("preset_file_path"))
+      .def(
+          "get_host_bpm",
+          &ExternalPlugin<juce::PatchedVST3PluginFormat>::getHostBpm,
+          R"(Return the requested offline tempo in BPM, or ``None`` for the default context.)")
+      .def("set_host_bpm",
+           &ExternalPlugin<juce::PatchedVST3PluginFormat>::setHostBpm,
+           R"(Set the host tempo in beats per minute for this VST3 instance.
+Pass a positive, finite int or float to report playback in 4/4 during
+offline rendering. Pass ``None`` (the default) to restore stopped playback
+at 120 BPM and position zero. MIDI timestamps remain in seconds.
+
+The setting takes effect on the next render and survives resets.
+With ``reset=False`` at the same sample rate, changing tempo preserves
+elapsed samples and beats. Resetting, disabling the clock or changing
+sample rate restarts the position at zero. Use a separate instance for
+live AudioStream processing.)",
+           py::arg("bpm"))
       .def_property(
           "preset_data",
           [](const ExternalPlugin<juce::PatchedVST3PluginFormat> &plugin) {
