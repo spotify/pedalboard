@@ -126,6 +126,7 @@ buffer, or live stream, set ``reset`` to ``False``.
       .def(
           "reset",
           [](std::shared_ptr<Plugin> self) {
+            LockedPlugins locked({self}, /*allowDuplicates=*/true);
             self->reset();
             // Only reset the last channel layout if the user explicitly calls
             // reset from the Python side:

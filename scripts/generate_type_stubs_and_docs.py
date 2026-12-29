@@ -124,6 +124,8 @@ REPLACEMENTS = [
     (r": list\[", ": typing.List["),
     # pybind11 has trouble when trying to include a type hint for a Python type from C++:
     (r"close_event: object = None", r"close_event: typing.Optional[threading.Event] = None"),
+    # Check the Python type before conversion so True cannot become 1 BPM.
+    (r"set_host_bpm\(self, bpm: object\)", "set_host_bpm(self, bpm: typing.Optional[float])"),
     # We allow passing an optional py::object to ExternalPlugin, but in truth,
     # that needs to be Dict[str, Union[str, float, int, bool]]:
     # (r": object = None", ": typing.Dict[str, typing.Union[str, float, int, bool]] = {}"),

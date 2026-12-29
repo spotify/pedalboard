@@ -186,6 +186,34 @@ board = Pedalboard([effect, Reverb()])
 effected = board(audio, sample_rate)
 ```
 
+### Setting the host tempo for offline VST3 rendering
+
+For a VST3 instrument or effect that syncs to the host, set the tempo on
+each instance before rendering.
+
+```python
+from mido import Message
+from pedalboard import VST3Plugin
+
+instrument = VST3Plugin("./VSTs/Magical8BitPlug2.vst3")
+instrument.set_host_bpm(90)
+audio = instrument([Message("note_on", note=60)], duration=2, sample_rate=44100)
+instrument.set_host_bpm(None)  # Restore the default host context
+```
+
+`get_host_bpm()` returns the requested tempo or `None` by default. With
+`None`, the host reports 120 BPM, stopped at position zero. A positive,
+finite `int` or `float` (including 120) enables playback in 4/4 on the
+next render. MIDI timestamps stay in seconds.
+
+Resetting restarts playback at zero and keeps the tempo. With `reset=False`
+at the same sample rate, tempo changes preserve elapsed samples and beats.
+Changing the sample rate or disabling the override restarts the clock.
+The setting only applies to offline VST3 processing. Use separate plugin
+instances for live `AudioStream` processing and offline renders. Keep the
+plugin chain unchanged during a render or reset, including on free-threaded
+Python builds.
+
 ### Creating parallel effects chains
 
 This example creates a delayed pitch-shift effect by running

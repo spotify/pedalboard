@@ -1879,6 +1879,10 @@ class VST3Plugin(ExternalPlugin):
     ) -> None: ...
     def __repr__(self) -> str: ...
     def _get_parameter(self, arg0: str) -> _AudioProcessorParameter: ...
+    def get_host_bpm(self) -> typing.Optional[float]:
+        """
+        Return the requested offline tempo in BPM, or ``None`` for the default context.
+        """
     @staticmethod
     def get_plugin_names_for_file(arg0: str) -> typing.List[str]:
         """
@@ -2079,6 +2083,19 @@ class VST3Plugin(ExternalPlugin):
         buffer_size: int = 8192,
         reset: bool = True,
     ) -> NDArray[float32]: ...
+    def set_host_bpm(self, bpm: typing.Optional[float]) -> None:
+        """
+        Set the host tempo in beats per minute for this VST3 instance.
+        Pass a positive, finite int or float to report playback in 4/4 during
+        offline rendering. Pass ``None`` (the default) to restore stopped playback
+        at 120 BPM and position zero. MIDI timestamps remain in seconds.
+
+        The setting takes effect on the next render and survives resets.
+        With ``reset=False`` at the same sample rate, changing tempo preserves
+        elapsed samples and beats. Resetting, disabling the clock or changing
+        sample rate restarts the position at zero. Use a separate instance for
+        live AudioStream processing.
+        """
     def show_editor(self, close_event: typing.Optional[threading.Event] = None) -> None:
         """
         Show the UI of this plugin as a native window.

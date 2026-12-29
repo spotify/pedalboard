@@ -154,6 +154,48 @@ inline int process(juce::AudioBuffer<float> &ioBuffer,
   return intendedOutputBufferSize - totalOutputLatencySamples;
 }
 
+// AudioStream also calls Plugin::process, including through nested chains.
+// Only the duration of an offline audio render opts into host timing.
+inline thread_local bool renderingOfflineAudio = false;
+
+// Collect and lock the graph while Python still holds the GIL, so container
+// edits cannot invalidate the snapshot. Always lock in pointer order.
+class LockedPlugins {
+  // Members are destroyed in reverse order. Keep each plugin alive until
+  // after its mutex has been unlocked.
+  std::vector<std::shared_ptr<Plugin>> allPlugins;
+  std::vector<std::unique_lock<std::mutex>> pluginLocks;
+
+public:
+  explicit LockedPlugins(const std::vector<std::shared_ptr<Plugin>> &plugins,
+                         bool allowDuplicates = false) {
+    for (auto plugin : plugins) {
+      if (!plugin)
+        continue;
+      allPlugins.push_back(plugin);
+      if (auto pluginContainer =
+              dynamic_cast<PluginContainer *>(plugin.get())) {
+        auto children = pluginContainer->getAllPlugins();
+        allPlugins.insert(allPlugins.end(), children.begin(), children.end());
+      }
+    }
+
+    std::sort(allPlugins.begin(), allPlugins.end());
+    // A reset can visit the same child twice, but must lock it only once.
+    auto end = std::unique(allPlugins.begin(), allPlugins.end());
+    if (!allowDuplicates && end != allPlugins.end()) {
+      throw std::runtime_error(
+          "The same plugin instance is being used multiple times in the same "
+          "chain of plugins, which would cause undefined results. Please "
+          "ensure that no duplicate plugins are present before calling.");
+    }
+
+    pluginLocks.reserve(allPlugins.size());
+    for (auto it = allPlugins.begin(); it != end; ++it)
+      pluginLocks.emplace_back((*it)->mutex);
+  }
+};
+
 /**
  * Process a given audio buffer through a list of
  * Pedalboard plugins at a given sample rate.
@@ -166,6 +208,7 @@ processFloat32(const py::array_t<float, py::array::c_style> inputArray,
 
   ChannelLayout inputChannelLayout;
   if (!plugins.empty()) {
+    std::scoped_lock lock(plugins[0]->mutex);
     inputChannelLayout = plugins[0]->parseAndCacheChannelLayout(inputArray);
   } else {
     inputChannelLayout = detectChannelLayout(inputArray);
@@ -202,49 +245,12 @@ processFloat32(const py::array_t<float, py::array::c_style> inputArray,
   int totalOutputLatencySamples;
 
   {
-    py::gil_scoped_release release;
+    // Unlock before reacquiring the GIL, including on exceptions.
+    std::optional<py::gil_scoped_release> release;
+    LockedPlugins locked(plugins);
+    release.emplace();
 
     bufferSize = std::min(bufferSize, (unsigned int)ioBuffer.getNumSamples());
-
-    // We'd pass multiple arguments to scoped_lock here, but we don't know how
-    // many plugins have been passed at compile time - so instead, we do our own
-    // deadlock-avoiding multiple-lock algorithm here. By locking each plugin
-    // only in order of its pointers, we're guaranteed to avoid deadlocks with
-    // other threads that may be running this same code on the same plugins.
-    std::vector<std::shared_ptr<Plugin>> allPlugins;
-    for (auto plugin : plugins) {
-      if (!plugin)
-        continue;
-      allPlugins.push_back(plugin);
-      if (auto pluginContainer =
-              dynamic_cast<PluginContainer *>(plugin.get())) {
-        auto children = pluginContainer->getAllPlugins();
-        allPlugins.insert(allPlugins.end(), children.begin(), children.end());
-      }
-    }
-
-    std::sort(allPlugins.begin(), allPlugins.end(),
-              [](const std::shared_ptr<Plugin> lhs,
-                 const std::shared_ptr<Plugin> rhs) {
-                return lhs.get() < rhs.get();
-              });
-
-    bool containsDuplicates =
-        std::adjacent_find(allPlugins.begin(), allPlugins.end()) !=
-        allPlugins.end();
-
-    if (containsDuplicates) {
-      throw std::runtime_error(
-          "The same plugin instance is being used multiple times in the same "
-          "chain of plugins, which would cause undefined results. Please "
-          "ensure that no duplicate plugins are present before calling.");
-    }
-
-    std::vector<std::unique_ptr<std::scoped_lock<std::mutex>>> pluginLocks;
-    for (auto plugin : allPlugins) {
-      pluginLocks.push_back(
-          std::make_unique<std::scoped_lock<std::mutex>>(plugin->mutex));
-    }
 
     if (reset) {
       for (auto plugin : plugins) {
@@ -266,6 +272,7 @@ processFloat32(const py::array_t<float, py::array::c_style> inputArray,
     }
 
     // Actually run the process method of all plugins.
+    juce::ScopedValueSetter<bool> offline(renderingOfflineAudio, true);
     int samplesReturned = process(ioBuffer, spec, plugins, reset);
     totalOutputLatencySamples = ioBuffer.getNumSamples() - samplesReturned;
   }
