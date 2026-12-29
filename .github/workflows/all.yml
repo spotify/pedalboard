@@ -512,6 +512,7 @@ jobs:
       - prime-macos-build-caches
     env:
       MINIMUM_COVERAGE_PERCENTAGE: 80
+      PEDALBOARD_REQUIRE_TIMING_PROBE: "1"
     strategy:
       matrix:
         include:
