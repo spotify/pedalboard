@@ -107,6 +107,35 @@ def test_time_stretch_long_passthrough(
     np.testing.assert_allclose(output[0], sine_wave, atol=0.25)
 
 
+@pytest.mark.parametrize(
+    "stretch_factor,semitones,sample_rate", [(1.08, 0, 44100), (0.77, 0, 48000), (1.0, 0.5, 16000)]
+)
+@pytest.mark.parametrize("high_quality", [True, False])
+def test_time_stretch_does_not_drift(stretch_factor, semitones, sample_rate, high_quality):
+    # https://github.com/spotify/pedalboard/issues/538
+    num_seconds = 30
+    click_times = np.arange(1, num_seconds, 2)
+    clicks = np.zeros(num_seconds * sample_rate, dtype=np.float32)
+    for click_time in click_times:
+        clicks[click_time * sample_rate : click_time * sample_rate + 64] = np.hanning(64)
+
+    output = time_stretch(
+        clicks,
+        sample_rate,
+        stretch_factor=stretch_factor,
+        pitch_shift_in_semitones=semitones,
+        high_quality=high_quality,
+    )[0]
+
+    # Find the loudest sample near where each click should be, and compare their positions:
+    search_radius = int(0.25 * sample_rate)
+    for click_time in click_times:
+        expected = int(click_time * sample_rate / stretch_factor)
+        window = np.abs(output[expected - search_radius : expected + search_radius])
+        error_in_seconds = (np.argmax(window) - search_radius) / sample_rate
+        assert abs(error_in_seconds) < 0.015
+
+
 def test_time_stretch_does_not_segfault():
     # https://github.com/spotify/pedalboard/issues/340
     sr = 44100
