@@ -517,9 +517,10 @@ private:
     // Check if initialization succeeded
     if (reader->sampleRate == 0) {
       // Failed to initialize - dr_wav couldn't parse the file.
-      // Note: we don't need to delete the stream here even if
-      // deleteStreamIfOpeningFails is true, because the reader's destructor
-      // will handle it via the base class AudioFormatReader.
+      // The reader's destructor deletes its input stream, so detach the stream
+      // first if the caller still owns it.
+      if (!deleteStreamIfOpeningFails)
+        reader->input = nullptr;
       return nullptr;
     }
 

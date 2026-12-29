@@ -21,6 +21,7 @@ import os
 import pathlib
 import platform
 import shutil
+import struct
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -1339,6 +1340,44 @@ def test_wav_formats_via_drwav(filename: str, expected_dtype: str):
         audio = f.read(f.frames)
         assert audio.shape[0] == 1
         assert np.amax(np.abs(audio)) > 0.01  # Should have actual audio content
+
+
+@pytest.mark.parametrize(
+    "format_tag,bits_per_sample",
+    [
+        (0x0002, 4),  # Microsoft ADPCM
+        (0x0003, 64),  # 64-bit float
+        (0x0006, 8),  # A-law
+        (0x0007, 8),  # µ-law
+        (0x0011, 4),  # IMA ADPCM
+    ],
+)
+@pytest.mark.parametrize("num_channels,samplerate", [(0, 44100), (1, 0), (0, 0)])
+@pytest.mark.parametrize("use_stream", [False, True])
+def test_malformed_wav_via_drwav_raises(
+    tmp_path: pathlib.Path,
+    format_tag: int,
+    bits_per_sample: int,
+    num_channels: int,
+    samplerate: int,
+    use_stream: bool,
+):
+    """
+    WAV files that dr_wav can't open should raise an exception, not crash the interpreter.
+    See: https://github.com/spotify/pedalboard/issues/543
+    """
+    fmt = struct.pack("<HHIIHH", format_tag, num_channels, samplerate, 0, 0, bits_per_sample)
+    chunks = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", 0)
+    contents = b"RIFF" + struct.pack("<I", len(chunks)) + chunks
+
+    if use_stream:
+        source = io.BytesIO(contents)
+    else:
+        source = str(tmp_path / "malformed.wav")
+        pathlib.Path(source).write_bytes(contents)
+
+    with pytest.raises(ValueError, match="Failed to open audio file"):
+        pedalboard.io.AudioFile(source)
 
 
 def test_float64_read_raw_raises():
